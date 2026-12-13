@@ -849,7 +849,7 @@ class SseRestorer {
   }
 }
 
-export function restoreSseStream(body, ctx) {
+export function restoreSseStream(body, ctx, mark) {
   const reader=body.getReader();
   const decoder=new TextDecoder();
   const encoder=new TextEncoder();
@@ -890,6 +890,7 @@ export function restoreSseStream(body, ctx) {
           }
 
           const {done,value}=await reader.read();
+          if (value?.byteLength && mark) { mark("firstRawMs"); mark = undefined; }
           if (done) {
             buffer += decoder.decode();
             normalize();
@@ -955,6 +956,7 @@ export async function handleRequest(request, env = {}, options = {}) {
   let body;
   if (request.method !== "GET" && request.method !== "HEAD") {
     const bytes=await request.arrayBuffer();
+    options.mark?.("readMs", bytes.byteLength);
     if (bytes.byteLength > maxBody) return jsonError(413,`Request body exceeds ${maxBody} bytes`);
     const ct=request.headers.get("content-type") || "";
     if (bytes.byteLength && !isJsonContentType(ct)) return jsonError(415,"For safety, request bodies must be JSON so they can be redacted before forwarding");
@@ -964,6 +966,7 @@ export async function handleRequest(request, env = {}, options = {}) {
       try {
         const protocol=detectProtocol(data,target.upstream,request.headers);
         data=await redactJson(data,ctx,target.flags,protocol);
+        options.mark?.("redactedMs");
         injectRedactNotice(data,protocol,{enabled:noticeEnabled,position:noticePosition});
       } catch(e) { if (e instanceof RedactionLimitError) return jsonError(413,e.message); throw e; }
       body=JSON.stringify(data); headers.set("content-type","application/json"); headers.delete("content-length");
@@ -971,14 +974,16 @@ export async function handleRequest(request, env = {}, options = {}) {
   }
 
   const fetchImpl=options.fetchImpl || fetch;
+  options.mark?.("fetchMs");
   let upstreamResponse;
   try { upstreamResponse=await fetchImpl(target.upstream.toString(),{method:request.method,headers,body,redirect:"manual",signal:request.signal}); }
   catch(e) { return jsonError(502,`Upstream fetch failed: ${e?.message || e}`); }
 
   const responseCt=upstreamResponse.headers.get("content-type") || "";
+  options.mark?.("headersMs", upstreamResponse.status);
   if (/text\/event-stream/i.test(responseCt) && upstreamResponse.body) {
     const rh=withCors(upstreamResponse.headers,corsOrigin); rh.delete("content-length"); rh.delete("content-encoding");
-    return new Response(restoreSseStream(upstreamResponse.body,ctx),{status:upstreamResponse.status,statusText:upstreamResponse.statusText,headers:rh});
+    return new Response(restoreSseStream(upstreamResponse.body,ctx,options.mark),{status:upstreamResponse.status,statusText:upstreamResponse.statusText,headers:rh});
   }
   return restoreNonStreamResponse(upstreamResponse,ctx,corsOrigin);
 }

@@ -47,6 +47,8 @@ for (const streaming of [false, true]) {
       cwd: new URL("..", import.meta.url),
       env: {...process.env, HOST:"127.0.0.1", PORT:String(proxy), REDACT_BLOCK_PRIVATE_UPSTREAMS:"false"}
     });
+    let logs = "";
+    child.stdout.on("data", chunk => { logs += chunk; });
     const client = new AbortController();
     t.after(() => {
       client.abort();
@@ -75,5 +77,15 @@ for (const streaming of [false, true]) {
     await closed;
     assert.equal(res.writableFinished, false);
     assert.equal(child.exitCode, null);
+    for (let i = 0; i < 100 && !logs.includes('"cancelled"'); i++)
+      await new Promise(resolve => setTimeout(resolve, 10));
+    const row = logs.split("\n").find(line => line.includes('"cancelled"'));
+    assert.ok(row);
+    const trace = JSON.parse(row);
+    assert.ok(trace.bytes > 0 && trace.fetchMs >= trace.redactedMs);
+    assert.equal(trace.upstreamStatus, streaming ? 200 : undefined);
+    assert.equal(trace.firstRawMs !== undefined, streaming);
+    assert.equal(trace.firstWriteMs !== undefined, streaming);
+    assert.doesNotMatch(row, /hello|Bearer|127\.0\.0\.1/);
   });
 }
