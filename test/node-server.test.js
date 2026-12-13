@@ -38,14 +38,17 @@ test("node-server adapter proxies through a real HTTP socket", async (t)=>{
   assert.equal((await r.json()).output_text,"echo:a@example.com");
 });
 
-for (const streaming of [false, true]) {
-  test("disconnect cancels upstream " + (streaming ? "during SSE" : "before headers"), {timeout: 8000}, async t => {
+for (const logging of [false, true]) for (const streaming of [false, true]) {
+  test((logging ? "timing enabled: " : "default: ") + "disconnect cancels upstream " + (streaming ? "during SSE" : "before headers"), {timeout: 8000}, async t => {
     const upstream = http.createServer();
     const port = await listen(upstream);
     const proxy = await freePort();
+    const env = {...process.env};
+    delete env.REDACT_TIMING_LOG;
+    if (logging) env.REDACT_TIMING_LOG = "1";
     const child = spawn(process.execPath, ["node-server.mjs"], {
       cwd: new URL("..", import.meta.url),
-      env: {...process.env, HOST:"127.0.0.1", PORT:String(proxy), REDACT_BLOCK_PRIVATE_UPSTREAMS:"false"}
+      env: {...env, HOST:"127.0.0.1", PORT:String(proxy), REDACT_BLOCK_PRIVATE_UPSTREAMS:"false"}
     });
     let logs = "";
     child.stdout.on("data", chunk => { logs += chunk; });
@@ -77,6 +80,11 @@ for (const streaming of [false, true]) {
     await closed;
     assert.equal(res.writableFinished, false);
     assert.equal(child.exitCode, null);
+    if (!logging) {
+      await waitFor(base + "/healthz");
+      assert.doesNotMatch(logs, /"event"/);
+      return;
+    }
     for (let i = 0; i < 100 && !logs.includes('"cancelled"'); i++)
       await new Promise(resolve => setTimeout(resolve, 10));
     const row = logs.split("\n").find(line => line.includes('"cancelled"'));
