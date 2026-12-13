@@ -37,3 +37,43 @@ test("node-server adapter proxies through a real HTTP socket", async (t)=>{
   assert.match(upstreamBody.input,/^Sensitive values are redacted before forwarding/);
   assert.equal((await r.json()).output_text,"echo:a@example.com");
 });
+
+for (const streaming of [false, true]) {
+  test("disconnect cancels upstream " + (streaming ? "during SSE" : "before headers"), {timeout: 8000}, async t => {
+    const upstream = http.createServer();
+    const port = await listen(upstream);
+    const proxy = await freePort();
+    const child = spawn(process.execPath, ["node-server.mjs"], {
+      cwd: new URL("..", import.meta.url),
+      env: {...process.env, HOST:"127.0.0.1", PORT:String(proxy), REDACT_BLOCK_PRIVATE_UPSTREAMS:"false"}
+    });
+    const client = new AbortController();
+    t.after(() => {
+      client.abort();
+      child.kill("SIGTERM");
+      upstream.close();
+      upstream.closeAllConnections();
+    });
+    const base = "http://127.0.0.1:" + proxy;
+    await waitFor(base + "/healthz");
+    const incoming = once(upstream, "request");
+    const pending = fetch(base + "/E$http://127.0.0.1:" + port + "/v1/responses", {
+      method:"POST", headers:{"content-type":"application/json","authorization":"Bearer local"},
+      body:JSON.stringify({model:"g", input:"hello", stream:true}), signal:client.signal
+    });
+    const [req, res] = await incoming;
+    req.resume();
+    const closed = once(res, "close");
+    if (streaming) {
+      res.setHeader("content-type", "text/event-stream");
+      res.write('data: {"type":"response.created"}\n\n');
+      assert.equal((await (await pending).body.getReader().read()).done, false);
+    }
+    assert.equal(res.destroyed, false);
+    client.abort();
+    if (!streaming) await assert.rejects(pending, {name:"AbortError"});
+    await closed;
+    assert.equal(res.writableFinished, false);
+    assert.equal(child.exitCode, null);
+  });
+}

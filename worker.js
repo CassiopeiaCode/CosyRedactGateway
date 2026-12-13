@@ -972,7 +972,7 @@ export async function handleRequest(request, env = {}, options = {}) {
 
   const fetchImpl=options.fetchImpl || fetch;
   let upstreamResponse;
-  try { upstreamResponse=await fetchImpl(target.upstream.toString(),{method:request.method,headers,body,redirect:"manual"}); }
+  try { upstreamResponse=await fetchImpl(target.upstream.toString(),{method:request.method,headers,body,redirect:"manual",signal:request.signal}); }
   catch(e) { return jsonError(502,`Upstream fetch failed: ${e?.message || e}`); }
 
   const responseCt=upstreamResponse.headers.get("content-type") || "";
